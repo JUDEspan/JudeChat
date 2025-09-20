@@ -15,58 +15,59 @@ const app = express();
 const server = http.createServer(app);
 const io = socketIo(server, {
   cors: {
-    origin: "http://localhost:5173",
+    origin: ["https://jude-chat.vercel.app", "http://localhost:5173"], // Added Vercel URL
     methods: ["GET", "POST"]
   }
 });
 
 // Middleware
-app.use(cors());
+app.use(cors({
+  origin: ["https://jude-chat.vercel.app", "http://localhost:5173"], // Proper CORS config
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  credentials: true
+}));
 app.use(express.json());
+app.use(express.urlencoded({ extended: true })); // Added for form data
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
-// Routes
-app.use('/api/auth', authRoutes);
-app.use('/api/users', userRoutes);
-app.use('/api/messages', messageRoutes);
+// ===== FIXED ROUTES - NO /api PREFIX =====
+app.use('/auth', authRoutes);        // Now: /auth/login, /auth/register
+app.use('/users', userRoutes);       // Now: /users/profile, etc.
+app.use('/messages', messageRoutes); // Now: /messages/send, etc.
 
-// Socket.io connection handling
+// Health check route (for testing)
+app.get('/api/health', (req, res) => {
+  res.json({ 
+    status: 'success', 
+    message: 'JudeChat API is running!',
+    timestamp: new Date().toISOString()
+  });
+});
+
+// Socket.io connection handling (unchanged)
 const onlineUsers = new Map();
 
 io.on('connection', (socket) => {
   console.log('User connected:', socket.id);
 
-  // User joins a room (their own user ID)
   socket.on('join', (userId) => {
     onlineUsers.set(userId, socket.id);
     socket.userId = userId;
     
-    // Update user online status
     User.findByIdAndUpdate(userId, { isOnline: true, lastSeen: new Date() });
-    
-    // Join user's personal room
     socket.join(userId);
-    
-    // Notify all users that this user is online
     socket.broadcast.emit('userOnline', userId);
   });
 
-  // Handle private messages
   socket.on('privateMessage', ({ to, message }) => {
-    // Save message to database (you'd call your message service here)
-    
-    // Send to receiver
     io.to(onlineUsers.get(to)).emit('privateMessage', {
       from: socket.userId,
       message,
       timestamp: new Date()
     });
-    
-    // Send back to sender for immediate UI update
     socket.emit('messageSent', { message, timestamp: new Date() });
   });
 
-  // Handle typing indicator
   socket.on('typing', ({ to, isTyping }) => {
     socket.to(onlineUsers.get(to)).emit('userTyping', {
       userId: socket.userId,
@@ -74,18 +75,13 @@ io.on('connection', (socket) => {
     });
   });
 
-  // Handle user disconnect
   socket.on('disconnect', async () => {
     if (socket.userId) {
       onlineUsers.delete(socket.userId);
-      
-      // Update user offline status
       await User.findByIdAndUpdate(socket.userId, {
         isOnline: false,
         lastSeen: new Date()
       });
-      
-      // Notify all users that this user went offline
       socket.broadcast.emit('userOffline', socket.userId);
     }
     console.log('User disconnected:', socket.id);
@@ -93,9 +89,9 @@ io.on('connection', (socket) => {
 });
 
 // MongoDB connection
-mongoose.connect(process.env.MONGO_URI)
+mongoose.connect(process.env.MONGODB_URI || process.env.MONGO_URI) // Added fallback
   .then(() => console.log('MongoDB connected'))
-  .catch(err => console.log(err));
+  .catch(err => console.log('MongoDB connection error:', err));
 
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, () => {
